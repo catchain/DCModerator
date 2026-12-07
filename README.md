@@ -15,7 +15,36 @@
 - **Чистка сервисных сообщений** (вход/выход участников).
 - **Лог-канал** всех действий (опц.).
 - **Статистика активности**: `/top 1d|7d|30d` — топ-10.
+- **Хранение сообщений для комментариев на сайте** (см. ниже).
 - **Все тексты** — в `lang/ru.yaml`, **списки** — в `data/*.txt`.
+
+## Хранение сообщений (комментарии для сайта)
+
+Бот сохраняет в SQLite (`DB_PATH`) все сообщения чата обсуждений, которые прошли модерацию. Сайт позже сможет читать эту базу и показывать комментарии к постам канала без Telegram-виджета.
+
+**`messages`** — одна строка на сообщение:
+- `message_id`, `thread_id` (`message_thread_id`: корень ветки комментариев), `reply_to_message_id`;
+- автор: `user_id`, `username`, `first_name`, или `sender_chat_id` / `sender_chat_title` для сообщений от имени канала или чата;
+- `text` (текст или подпись), `entities` (JSON), `media_type`, `media_file_id`, `media_group_id`;
+- `raw` — JSON всего объекта Message;
+- `created_at`, `edited_at`, `deleted_at`;
+- `counted`: 1 — сообщение участника, идёт в `/top` и счётчик новичка; 0 — сообщение админа или своего канала, только для комментариев.
+
+**`channel_posts`** — автопосты канала в чате: `message_id` в чате → `channel_id` + `channel_message_id` поста в канале.
+
+Как найти комментарии к посту `channel_message_id = N`:
+
+```sql
+SELECT m.* FROM channel_posts p
+JOIN messages m ON m.chat_id = p.chat_id AND m.thread_id = p.message_id
+WHERE p.channel_message_id = N AND m.deleted_at IS NULL
+ORDER BY m.created_at;
+```
+
+Ограничения:
+- Bot API не отдаёт историю: сохраняются только сообщения после обновления бота. Строки, записанные раньше, содержат только автора и время.
+- Удаление сообщения самим пользователем боту не приходит. `deleted_at` ставится только когда сообщение удалил бот (нарушение в правке).
+- Правка обновляет `text`, `entities` и `edited_at`; правка с нарушением удаляет сообщение и ставит `deleted_at`.
 
 ## Команды
 
@@ -33,7 +62,7 @@ src/
   bot.js                # сборка и запуск
   config.js             # .env -> config, нормализация ID
   texts.js              # загрузка lang/ru.yaml, t(key, vars)
-  db.js                 # better-sqlite3: messages, warns
+  db.js                 # better-sqlite3: messages, channel_posts, warns
   admins.js             # кэш админов + иммунитет
   moderation/
     pipeline.js         # порядок проверок

@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { t } from './texts.js';
 import { logger } from './utils/logger.js';
+import { recordChannelPost } from './db.js';
 
 // Альбом приходит несколькими сообщениями с одним media_group_id — отвечаем один раз.
 /** @type {Set<string>} */
@@ -28,6 +29,13 @@ export async function commentRulesUnderPost(ctx) {
   const message = ctx.message;
   if (!message || ctx.chat?.id !== config.moderatedChatId) return false;
   if (!isChannelPost(message)) return false;
+
+  // Связь «автопост в чате → пост канала»: по ней сайт найдёт комментарии к посту.
+  try {
+    recordChannelPost(message, { chatId: config.moderatedChatId });
+  } catch (err) {
+    logger.warn('Не удалось сохранить автопост канала:', err.message);
+  }
 
   if (message.media_group_id) {
     if (seenMediaGroups.has(message.media_group_id)) return true;

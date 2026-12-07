@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { t } from '../texts.js';
 import { isImmune } from '../admins.js';
-import { getUserMessageCount, recordMessage } from '../db.js';
+import { getUserMessageCount, recordMessage, recordEdit } from '../db.js';
 import { hasInlineButtons } from './inlineButtons.js';
 import { findStopword } from './stopwords.js';
 import { checkLinks, hasPrivateInviteLink } from './links.js';
@@ -30,7 +30,12 @@ export async function moderateMessage(ctx) {
   if (!message || ctx.chat?.id !== config.moderatedChatId) return false;
 
   // 1. Иммунитет: админы, анонимные админы, связанный канал.
-  if (isImmune(message)) return false;
+  // Сообщение сохраняем для комментариев на сайте, но не засчитываем в статистику.
+  if (isImmune(message)) {
+    // Автопосты канала хранятся отдельно (channel_posts), здесь — только живые сообщения.
+    if (!message.is_automatic_forward) store(message, isEdit, false);
+    return false;
+  }
 
   // 1.0. Сообщение от имени чужого канала/чата -> только удаление.
   // Автор здесь — служебный Channel_Bot, поэтому варн и бан не применяем.
@@ -167,14 +172,14 @@ export async function moderateMessage(ctx) {
     return true;
   }
 
-  // Сообщение прошло фильтры — засчитываем в статистику (правку повторно не считаем).
-  if (isEdit) return false;
-  recordMessage({
-    chatId: config.moderatedChatId,
-    userId: user.id,
-    username: user.username,
-    firstName: user.first_name,
-  });
+  // Сообщение прошло фильтры — сохраняем и засчитываем в статистику (правку повторно не считаем).
+  store(message, isEdit, true);
 
   return false;
+}
+
+function store(message, isEdit, counted) {
+  const chatId = config.moderatedChatId;
+  if (isEdit) recordEdit(message, { chatId });
+  else recordMessage(message, { chatId, counted });
 }

@@ -23,6 +23,20 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_messages_chat_time ON messages (chat_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_messages_user ON messages (chat_id, user_id);
 
+    -- Автопосты привязанного канала в чате обсуждений: связь «сообщение в чате → пост канала».
+    -- Комментарии к посту — ответы в ветке с корнем message_id.
+    CREATE TABLE IF NOT EXISTS channel_posts (
+      chat_id            INTEGER NOT NULL,
+      message_id         INTEGER NOT NULL,
+      channel_id         INTEGER,
+      channel_message_id INTEGER,
+      media_group_id     TEXT,
+      text               TEXT,
+      created_at         INTEGER NOT NULL,
+      PRIMARY KEY (chat_id, message_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_posts_post ON channel_posts (channel_id, channel_message_id);
+
     CREATE TABLE IF NOT EXISTS warns (
       chat_id    INTEGER NOT NULL,
       user_id    INTEGER NOT NULL,
@@ -40,8 +54,55 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_pending_deletes_time ON pending_deletes (delete_at);
   `);
 
+  migrateMessages();
+
   logger.info(`БД инициализирована: ${config.dbPath}`);
   return db;
+}
+
+// Колонки messages, добавленные для комментариев на сайте. Старые строки получают NULL
+// (counted = 1: всё, что было записано раньше, засчитывалось в статистику).
+const MESSAGE_COLUMNS = {
+  message_id: 'INTEGER',
+  thread_id: 'INTEGER', // message_thread_id: корень ветки (автопост канала) для комментариев
+  reply_to_message_id: 'INTEGER',
+  sender_chat_id: 'INTEGER', // сообщение от имени канала/чата (анонимный админ, свой канал)
+  sender_chat_title: 'TEXT',
+  text: 'TEXT', // text или caption
+  entities: 'TEXT', // JSON: entities или caption_entities
+  media_type: 'TEXT', // photo | video | sticker | ...
+  media_file_id: 'TEXT',
+  media_group_id: 'TEXT',
+  raw: 'TEXT', // JSON всего объекта Message — на случай, если позже понадобится другое поле
+  edited_at: 'INTEGER',
+  deleted_at: 'INTEGER', // бот удалил сообщение (нарушение в правке)
+  counted: 'INTEGER NOT NULL DEFAULT 1', // 1 — учитывается в /top и счётчике новичка
+};
+
+function migrateMessages() {
+  const existing = new Set(db.prepare(`PRAGMA table_info(messages)`).all().map((c) => c.name));
+  for (const [name, type] of Object.entries(MESSAGE_COLUMNS)) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} ${type}`);
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_msg ON messages (chat_id, message_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages (chat_id, thread_id);
+  `);
+}
+
+const MEDIA_TYPES = [
+  'photo', 'video', 'animation', 'sticker', 'voice', 'video_note', 'audio', 'document', 'poll', 'location', 'contact', 'dice',
+];
+
+/** Тип и file_id вложения (для фото — самый большой размер). */
+function mediaOf(message) {
+  for (const type of MEDIA_TYPES) {
+    const media = message[type];
+    if (!media) continue;
+    const file = Array.isArray(media) ? media[media.length - 1] : media;
+    return { type, fileId: file?.file_id ?? null };
+  }
+  return { type: null, fileId: null };
 }
 
 function nowSec() {
@@ -49,13 +110,88 @@ function nowSec() {
 }
 
 /**
- * Записывает засчитанное сообщение пользователя.
+ * Записывает сообщение чата, прошедшее модерацию.
+ * counted = false — сообщение админа/своего канала: хранится для комментариев,
+ * но не идёт в /top и счётчик новичка.
  */
-export function recordMessage({ chatId, userId, username, firstName }) {
+export function recordMessage(message, { chatId, counted = true }) {
+  const user = message.from ?? {};
+  const media = mediaOf(message);
   db.prepare(
-    `INSERT INTO messages (chat_id, user_id, username, first_name, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(chatId, userId, username || null, firstName || null, nowSec());
+    `INSERT INTO messages (
+       chat_id, user_id, username, first_name, created_at,
+       message_id, thread_id, reply_to_message_id, sender_chat_id, sender_chat_title,
+       text, entities, media_type, media_file_id, media_group_id, raw, counted
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (chat_id, message_id) DO NOTHING`,
+  ).run(
+    chatId,
+    user.id ?? 0,
+    user.username || null,
+    user.first_name || null,
+    message.date ?? nowSec(),
+    message.message_id,
+    message.message_thread_id ?? null,
+    message.reply_to_message?.message_id ?? null,
+    message.sender_chat?.id ?? null,
+    message.sender_chat?.title ?? null,
+    message.text ?? message.caption ?? null,
+    jsonOrNull(message.entities ?? message.caption_entities),
+    media.type,
+    media.fileId,
+    message.media_group_id ?? null,
+    JSON.stringify(message),
+    counted ? 1 : 0,
+  );
+}
+
+/** Правка прошла модерацию: обновляет текст. Если исходника нет в базе — записывает его. */
+export function recordEdit(message, { chatId }) {
+  const media = mediaOf(message);
+  const res = db.prepare(
+    `UPDATE messages
+     SET text = ?, entities = ?, media_type = ?, media_file_id = ?, raw = ?, edited_at = ?
+     WHERE chat_id = ? AND message_id = ?`,
+  ).run(
+    message.text ?? message.caption ?? null,
+    jsonOrNull(message.entities ?? message.caption_entities),
+    media.type,
+    media.fileId,
+    JSON.stringify(message),
+    message.edit_date ?? nowSec(),
+    chatId,
+    message.message_id,
+  );
+  // Сообщение до этого не было в базе (написано до обновления бота) — в статистику не засчитываем.
+  if (res.changes === 0) recordMessage(message, { chatId, counted: false });
+}
+
+/** Бот удалил сообщение: помечаем, чтобы оно не показывалось на сайте. */
+export function markMessageDeleted(chatId, messageId) {
+  db.prepare(
+    `UPDATE messages SET deleted_at = ? WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL`,
+  ).run(nowSec(), chatId, messageId);
+}
+
+/** Автопост канала в чате обсуждений. */
+export function recordChannelPost(message, { chatId }) {
+  db.prepare(
+    `INSERT OR IGNORE INTO channel_posts
+       (chat_id, message_id, channel_id, channel_message_id, media_group_id, text, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    chatId,
+    message.message_id,
+    message.forward_origin?.chat?.id ?? message.forward_from_chat?.id ?? message.sender_chat?.id ?? null,
+    message.forward_origin?.message_id ?? message.forward_from_message_id ?? null,
+    message.media_group_id ?? null,
+    message.text ?? message.caption ?? null,
+    message.date ?? nowSec(),
+  );
+}
+
+function jsonOrNull(value) {
+  return value ? JSON.stringify(value) : null;
 }
 
 /**
@@ -63,7 +199,7 @@ export function recordMessage({ chatId, userId, username, firstName }) {
  */
 export function getUserMessageCount(chatId, userId) {
   const row = db
-    .prepare(`SELECT COUNT(*) AS c FROM messages WHERE chat_id = ? AND user_id = ?`)
+    .prepare(`SELECT COUNT(*) AS c FROM messages WHERE chat_id = ? AND user_id = ? AND counted = 1`)
     .get(chatId, userId);
   return row?.c ?? 0;
 }
@@ -80,7 +216,7 @@ export function getTop(chatId, periodSec, limit = 10) {
               MAX(username) AS username,
               MAX(first_name) AS first_name
        FROM messages
-       WHERE chat_id = ? AND created_at >= ?
+       WHERE chat_id = ? AND created_at >= ? AND counted = 1
        GROUP BY user_id
        ORDER BY cnt DESC
        LIMIT ?`,

@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { t } from '../texts.js';
 import { logger } from '../utils/logger.js';
-import { addWarn, resetWarns, scheduleDelete } from '../db.js';
+import { addWarn, resetWarns, scheduleDelete, markMessageDeleted } from '../db.js';
 import { clearFlood } from './flood.js';
 import { isStaticAdmin } from '../admins.js';
 
@@ -30,6 +30,8 @@ export function chatMention(chat) {
 export async function safeDelete(ctx) {
   try {
     await ctx.deleteMessage();
+    // Правка с нарушением: оригинал уже в базе, скрываем его с сайта.
+    if (ctx.msg?.message_id) markMessageDeleted(ctx.chat.id, ctx.msg.message_id);
     return true;
   } catch (err) {
     logger.warn('Не удалось удалить сообщение:', err.message);
