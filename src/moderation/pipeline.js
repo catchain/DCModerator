@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { t } from '../texts.js';
 import { isImmune } from '../admins.js';
-import { getUserMessageCount, recordMessage, recordEdit } from '../db.js';
+import { getUserMessageCount, recordMessage, recordEdit, isTrusted, touchUser } from '../db.js';
 import { hasInlineButtons } from './inlineButtons.js';
 import { findStopword } from './stopwords.js';
 import { checkLinks, hasPrivateInviteLink } from './links.js';
@@ -58,15 +58,24 @@ export async function moderateMessage(ctx) {
 
   const user = message.from;
   if (!user) return false;
+  touchUser(user);
+
+  // Доверенный пользователь (/wl): ссылки в био и в сообщениях разрешены, он не новичок,
+  // жёсткий спам по-прежнему удаляется, но вместо бана — варн (в логе есть кнопка BAN).
+  const trusted = isTrusted(user.id);
+  const banOrWarn = async (reasonText) => {
+    if (trusted) await warnUser(ctx, { reasonText: `${reasonText} ${t('reason.trusted_suffix')}` });
+    else await banUser(ctx, { reasonText });
+  };
 
   // 1.1. Био автора: telegra.ph или зачёркивающие символы -> бан, любая другая ссылка -> удаление.
   const bio = await checkBio(ctx.telegram, user.id);
   if (BAN_VERDICTS.has(bio.verdict)) {
     await safeDelete(ctx);
-    await banUser(ctx, { reasonText: t(`reason.bio_${bio.verdict}`) });
+    await banOrWarn(t(`reason.bio_${bio.verdict}`));
     return true;
   }
-  if (bio.verdict === 'link') {
+  if (bio.verdict === 'link' && !trusted) {
     await safeDelete(ctx);
     const last = bioLoggedAt.get(user.id) ?? 0;
     if (Date.now() - last > BIO_LOG_INTERVAL_MS) {
@@ -77,6 +86,7 @@ export async function moderateMessage(ctx) {
         user,
         reason: t('reason.bio_link'),
         text: message.text || message.caption,
+        trustUserId: user.id,
       });
     }
     return true;
@@ -85,19 +95,20 @@ export async function moderateMessage(ctx) {
   // 2. Inline-кнопки -> бан (почти 100% спам).
   if (hasInlineButtons(message)) {
     await safeDelete(ctx);
-    await banUser(ctx, { reasonText: t('reason.inline_buttons') });
+    await banOrWarn(t('reason.inline_buttons'));
     return true;
   }
 
   // 2.1. Пересланная история из чужого чата -> бан (спам-реклама).
   if (isForeignStory(message)) {
     await safeDelete(ctx);
-    await banUser(ctx, { reasonText: t('reason.foreign_story') });
+    await banOrWarn(t('reason.foreign_story'));
     return true;
   }
 
   // 2.2. Ссылка-приглашение в закрытый канал (t.me/+...) -> бан без предупреждения.
-  if (hasPrivateInviteLink(message)) {
+  // Доверенным можно: обычно это ссылка на свой чат. Чёрный список доменов проверяется ниже.
+  if (!trusted && hasPrivateInviteLink(message)) {
     await safeDelete(ctx);
     await banUser(ctx, { reasonText: t('reason.private_invite') });
     return true;
@@ -130,7 +141,8 @@ export async function moderateMessage(ctx) {
     return true;
   }
 
-  const isNewbie = getUserMessageCount(config.moderatedChatId, user.id) < config.newbieMessageThreshold;
+  const isNewbie = !trusted
+    && getUserMessageCount(config.moderatedChatId, user.id) < config.newbieMessageThreshold;
 
   // 4.1. Спам-вербовка (см. jobSpam.js). Наркошоп у новичка -> бан, иначе удалить + варн.
   const jobSpam = checkJobSpam(message, { isNewbie });

@@ -11,6 +11,7 @@ import { moderateMessage } from './moderation/pipeline.js';
 import { topCommand } from './commands/top.js';
 import { reloadCommand, warnsCommand, unwarnCommand } from './commands/admin.js';
 import { warnLogCallback } from './moderation/warnCallbacks.js';
+import { wlCommand, unwlCommand, wlListCommand, trustLogCallback } from './commands/trusted.js';
 import { startCleanup } from './moderation/cleanup.js';
 import { onChatMember, onNewChatMembers } from './moderation/joinBio.js';
 import { commentRulesUnderPost } from './channelPost.js';
@@ -42,8 +43,13 @@ async function main() {
   bot.command('reload', reloadCommand);
   bot.command('warns', warnsCommand);
   bot.command('unwarn', unwarnCommand);
+  bot.command('wl', wlCommand);
+  bot.command('unwl', unwlCommand);
+  bot.command('wllist', wlListCommand);
 
   bot.action(/^w(ban|unban|cancel):\d+:\d+$/, warnLogCallback);
+  bot.action(/^wtrust:\d+$/, trustLogCallback);
+  bot.action('noop', (ctx) => ctx.answerCbQuery());
 
   // Вход: удаляем сервисное сообщение и проверяем био (telegra.ph -> бан).
   bot.on(message('new_chat_members'), async (ctx) => {

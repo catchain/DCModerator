@@ -5,6 +5,7 @@ import { isAdmin, isStaticAdmin } from '../admins.js';
 import { checkBio, BAN_VERDICTS } from './bio.js';
 import { logAction } from './actions.js';
 import { clearFlood } from './flood.js';
+import { isTrusted } from '../db.js';
 
 // Один и тот же вход приходит дважды (chat_member + new_chat_members): не баним повторно.
 const RECENT_MS = 60 * 1000;
@@ -26,6 +27,8 @@ function seenRecently(userId) {
 export async function checkJoinedUser(telegram, user) {
   if (!user || user.is_bot) return;
   if (isAdmin(user.id) || isStaticAdmin(user.id)) return;
+  // Доверенным не баним при входе: их сообщения проверит конвейер (варн вместо бана).
+  if (isTrusted(user.id)) return;
   if (seenRecently(user.id)) return;
 
   const { verdict } = await checkBio(telegram, user.id);

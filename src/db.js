@@ -52,9 +52,29 @@ export function initDb() {
       PRIMARY KEY (chat_id, message_id)
     );
     CREATE INDEX IF NOT EXISTS idx_pending_deletes_time ON pending_deletes (delete_at);
+
+    -- Доверенные пользователи (/wl): мягкая модерация, без банов.
+    CREATE TABLE IF NOT EXISTS trusted_users (
+      user_id    INTEGER PRIMARY KEY,
+      username   TEXT,
+      first_name TEXT,
+      added_by   INTEGER,
+      added_at   INTEGER NOT NULL
+    );
+
+    -- Последние известные username/имя каждого автора, даже если его сообщения удалялись.
+    -- Нужно, чтобы /wl @username находил id: Bot API не резолвит username пользователя.
+    CREATE TABLE IF NOT EXISTS seen_users (
+      user_id    INTEGER PRIMARY KEY,
+      username   TEXT,
+      first_name TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_seen_users_username ON seen_users (username COLLATE NOCASE);
   `);
 
   migrateMessages();
+  trustedIds = new Set(db.prepare(`SELECT user_id FROM trusted_users`).all().map((r) => r.user_id));
 
   logger.info(`БД инициализирована: ${config.dbPath}`);
   return db;
@@ -281,4 +301,77 @@ export function getDueDeletes(limit = 50) {
 
 export function removePendingDelete(chatId, messageId) {
   db.prepare(`DELETE FROM pending_deletes WHERE chat_id = ? AND message_id = ?`).run(chatId, messageId);
+}
+
+// --- Доверенные пользователи (/wl) ---
+
+/** @type {Set<number>} */
+let trustedIds = new Set();
+
+export function isTrusted(userId) {
+  return userId != null && trustedIds.has(userId);
+}
+
+export function addTrusted({ id, username, first_name }, addedBy) {
+  db.prepare(
+    `INSERT INTO trusted_users (user_id, username, first_name, added_by, added_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET
+       username = COALESCE(excluded.username, username),
+       first_name = COALESCE(excluded.first_name, first_name)`,
+  ).run(id, username || null, first_name || null, addedBy ?? null, nowSec());
+  trustedIds.add(id);
+}
+
+/** Возвращает true, если пользователь был в списке. */
+export function removeTrusted(userId) {
+  const res = db.prepare(`DELETE FROM trusted_users WHERE user_id = ?`).run(userId);
+  trustedIds.delete(userId);
+  return res.changes > 0;
+}
+
+export function listTrusted() {
+  return db
+    .prepare(
+      `SELECT t.user_id, COALESCE(s.username, t.username) AS username,
+              COALESCE(s.first_name, t.first_name) AS first_name
+       FROM trusted_users t LEFT JOIN seen_users s ON s.user_id = t.user_id
+       ORDER BY t.added_at`,
+    )
+    .all();
+}
+
+// --- Известные пользователи (для поиска по username) ---
+
+export function touchUser(user) {
+  if (!user?.id) return;
+  db.prepare(
+    `INSERT INTO seen_users (user_id, username, first_name, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET
+       username = excluded.username, first_name = excluded.first_name, updated_at = excluded.updated_at`,
+  ).run(user.id, user.username || null, user.first_name || null, nowSec());
+}
+
+/** Последний известный пользователь с таким username (без @, регистр не важен). */
+export function findUserByUsername(username) {
+  const row = db
+    .prepare(
+      `SELECT user_id AS id, username, first_name FROM seen_users
+       WHERE username = ? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(username);
+  if (row) return row;
+  return db
+    .prepare(
+      `SELECT user_id AS id, username, first_name FROM messages
+       WHERE username = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(username) ?? null;
+}
+
+/** Известное имя пользователя по id (для ответа команды). */
+export function findUserById(userId) {
+  return db
+    .prepare(`SELECT user_id AS id, username, first_name FROM seen_users WHERE user_id = ?`)
+    .get(userId) ?? null;
 }

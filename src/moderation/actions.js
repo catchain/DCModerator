@@ -54,11 +54,16 @@ function warnLogKeyboard(userId, warnMessageId) {
  * Пишет запись в лог-канал (если задан LOG_CHAT_ID).
  * Для предупреждений с warnMessageId добавляет кнопки BAN / Отмена.
  */
-export async function logAction(bot, { actionKey, user, userHtml, reason, text, warnMessageId }) {
+export async function logAction(bot, { actionKey, user, userHtml, reason, text, warnMessageId, trustUserId }) {
   if (!config.logChatId) return;
   const opts = { parse_mode: 'HTML' };
   if (actionKey === 'action_warn' && warnMessageId && user?.id) {
     opts.reply_markup = warnLogKeyboard(user.id, warnMessageId);
+  } else if (trustUserId) {
+    // Удаление за ссылку в био: одной кнопкой добавить автора в доверенные (/wl).
+    opts.reply_markup = {
+      inline_keyboard: [[{ text: t('log.button_trust'), callback_data: `wtrust:${trustUserId}` }]],
+    };
   }
   try {
     await bot.telegram.sendMessage(
