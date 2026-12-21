@@ -33,7 +33,7 @@ export function cleanText(s = '') {
     .toLowerCase();
 }
 
-function latinize(s) {
+export function latinize(s) {
   return s.replace(/[а-яёіјԁӏ]/g, (ch) => HOMOGLYPHS[ch] ?? ch);
 }
 

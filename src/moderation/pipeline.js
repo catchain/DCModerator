@@ -10,6 +10,7 @@ import { registerAndCheckFlood } from './flood.js';
 import { checkJobSpam } from './jobSpam.js';
 import { checkAi, isAiEnabled } from './ai.js';
 import { checkBio, BAN_VERDICTS } from './bio.js';
+import { impersonatesBrand } from './brandName.js';
 import { safeDelete, warnUser, banUser, muteUser, logAction, chatMention } from './actions.js';
 
 // Лог удалений «ссылка в био» — не чаще раза в 10 минут на пользователя.
@@ -67,6 +68,13 @@ export async function moderateMessage(ctx) {
     if (trusted) await warnUser(ctx, { reasonText: `${reasonText} ${t('reason.trusted_suffix')}` });
     else await banUser(ctx, { reasonText });
   };
+
+  // 1.05. Имя под наш чат (DeChat / DeCenter в имени или username) -> удаление + бан.
+  if (impersonatesBrand(user)) {
+    await safeDelete(ctx);
+    await banOrWarn(t('reason.brand_name'));
+    return true;
+  }
 
   // 1.1. Био автора: telegra.ph или зачёркивающие символы -> бан, любая другая ссылка -> удаление.
   const bio = await checkBio(ctx.telegram, user.id);

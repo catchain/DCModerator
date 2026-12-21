@@ -3,6 +3,7 @@ import { t } from '../texts.js';
 import { logger } from '../utils/logger.js';
 import { isAdmin, isStaticAdmin } from '../admins.js';
 import { checkBio, BAN_VERDICTS } from './bio.js';
+import { impersonatesBrand } from './brandName.js';
 import { logAction } from './actions.js';
 import { clearFlood } from './flood.js';
 import { isTrusted } from '../db.js';
@@ -21,7 +22,7 @@ function seenRecently(userId) {
 }
 
 /**
- * Проверка био при входе в чат: telegra.ph или зачёркивающие символы -> бан до первого сообщения.
+ * Проверка при входе в чат: имя под наш чат, telegra.ph или зачёркивающие символы в био -> бан до первого сообщения.
  * Обычную ссылку здесь не наказываем: её обработает конвейер при первом сообщении.
  */
 export async function checkJoinedUser(telegram, user) {
@@ -31,8 +32,14 @@ export async function checkJoinedUser(telegram, user) {
   if (isTrusted(user.id)) return;
   if (seenRecently(user.id)) return;
 
-  const { verdict } = await checkBio(telegram, user.id);
-  if (!BAN_VERDICTS.has(verdict)) return;
+  let reasonKey;
+  if (impersonatesBrand(user)) {
+    reasonKey = 'reason.brand_name';
+  } else {
+    const { verdict } = await checkBio(telegram, user.id);
+    if (!BAN_VERDICTS.has(verdict)) return;
+    reasonKey = `reason.bio_${verdict}`;
+  }
 
   try {
     await telegram.banChatMember(config.moderatedChatId, user.id);
@@ -43,7 +50,7 @@ export async function checkJoinedUser(telegram, user) {
   await logAction({ telegram }, {
     actionKey: 'action_ban',
     user,
-    reason: `${t(`reason.bio_${verdict}`)} ${t('reason.on_join')}`,
+    reason: `${t(reasonKey)} ${t('reason.on_join')}`,
     text: '',
   });
 }
