@@ -10,9 +10,8 @@ import { cleanText, latinize } from './bio.js';
  *  - выкидываем всё, кроме букв и цифр («D e-C.h a t» -> «dechat»);
  *  - кириллические двойники латиницы -> латиница («DеChаt» кириллицей -> «dechat»).
  */
-// «decentralized» / «децентрализация» — обычные слова, их не трогаем.
-const LATIN_RE = /dechat|decenter|decentr(?!al)/;
-const CYRILLIC_RE = /дечат|децентр(?!ализ)/;
+// Только точные названия. Русские написания («ДеЧат») и обрезки («Decentr») не ловим.
+const BRAND_RE = /dechat|decenter/;
 
 const DIGIT_LOOKALIKES = { 0: 'o', 3: 'e', '@': 'a' };
 
@@ -26,7 +25,7 @@ function squash(s) {
 export function containsBrand(s) {
   if (!s) return false;
   const flat = squash(s);
-  return CYRILLIC_RE.test(flat) || LATIN_RE.test(latinize(flat));
+  return BRAND_RE.test(latinize(flat));
 }
 
 /** Имя, фамилия или username пользователя выдают себя за наш чат. */
