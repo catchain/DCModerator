@@ -60,9 +60,14 @@ export async function logAction(bot, { actionKey, user, userHtml, reason, text, 
   if (actionKey === 'action_warn' && warnMessageId && user?.id) {
     opts.reply_markup = warnLogKeyboard(user.id, warnMessageId);
   } else if (trustUserId) {
-    // Удаление за ссылку в био: одной кнопкой добавить автора в доверенные (/wl).
+    // Удаление за ссылку в био: добавить автора в доверенные (/wl) или забанить.
     opts.reply_markup = {
-      inline_keyboard: [[{ text: t('log.button_trust'), callback_data: `wtrust:${trustUserId}` }]],
+      inline_keyboard: [
+        [
+          { text: t('log.button_trust'), callback_data: `wtrust:${trustUserId}` },
+          { text: t('log.button_ban'), callback_data: `wban:${trustUserId}:0` },
+        ],
+      ],
     };
   }
   try {
